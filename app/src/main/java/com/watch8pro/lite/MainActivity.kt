@@ -29,7 +29,7 @@ class MainActivity : ComponentActivity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#0F1115"))
-            setPadding(48, 120, 48, 48)
+            setPadding(48, 100, 48, 48)
         }
 
         val statusText = TextView(this).apply {
@@ -41,17 +41,20 @@ class MainActivity : ComponentActivity() {
             text = "Battery: --%"
             textSize = 15f
             setTextColor(Color.parseColor("#9AA4B2"))
-            setPadding(0, 8, 0, 8)
+            setPadding(0, 6, 0, 6)
         }
         val healthText = TextView(this).apply {
             text = "Health: Waiting for watch data..."
             textSize = 14f
             setTextColor(Color.parseColor("#9AA4B2"))
-            setPadding(0, 8, 0, 24)
+            setPadding(0, 6, 0, 16)
         }
 
-        fun makeButton(label: String, onClick: () -> Unit) = Button(this).apply {
+        fun makeButton(label: String, weight: Float = 0f, onClick: () -> Unit) = Button(this).apply {
             text = label
+            if (weight > 0f) {
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, weight)
+            }
             setOnClickListener { onClick() }
         }
 
@@ -78,11 +81,19 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        // Compact row for live health measurements
+        val healthRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(makeButton("Measure HR", 1f) { sendServiceAction(WatchBleService.ACTION_MEASURE_HR) })
+            addView(makeButton("Measure SpO2", 1f) { sendServiceAction(WatchBleService.ACTION_MEASURE_SPO2) })
+            addView(makeButton("Measure BP", 1f) { sendServiceAction(WatchBleService.ACTION_MEASURE_BP) })
+        }
+
         val logText = TextView(this).apply {
             typeface = Typeface.MONOSPACE
-            textSize = 12f
+            textSize = 11f
             setTextColor(Color.parseColor("#7CE38B"))
-            setPadding(0, 32, 0, 0)
+            setPadding(0, 24, 0, 0)
         }
         val scroll = ScrollView(this).apply { addView(logText) }
 
@@ -91,6 +102,7 @@ class MainActivity : ComponentActivity() {
         root.addView(healthText)
         root.addView(raiseSwitch)
         root.addView(dndSwitch)
+        root.addView(healthRow)
         root.addView(makeButton("Connect & Auto-Sync") { requestPermsAndConnect() })
         root.addView(makeButton("Sync Time & Settings Now") { sendServiceAction(WatchBleService.ACTION_SYNC_ALL) })
         root.addView(makeButton("Push Live Weather") { sendServiceAction(WatchBleService.ACTION_PUSH_WEATHER) })
