@@ -111,6 +111,41 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         })
         root.addView(makeButton("Disconnect") { sendServiceAction(WatchBleService.ACTION_DISCONNECT) })
+        val dialStatus = TextView(this).apply {
+    text = "Dial Mall: Idle"
+    textSize = 13f
+    setTextColor(Color.parseColor("#9AA4B2"))
+    setPadding(0, 12, 0, 8)
+}
+val dialContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+root.addView(dialStatus)
+root.addView(makeButton("Load Dial Mall (Guest / Account)") {
+    lifecycleScope.launch {
+        dialStatus.text = "Loading Dial Mall..."
+        val rid = WatchBleService.deviceRid.value
+        DialMallClient.fetchDials(rid).onSuccess { dials ->
+            dialStatus.text = "Loaded ${dials.size} dials (tap one to install)"
+            dialContainer.removeAllViews()
+            dials.take(8).forEach { dial ->
+                dialContainer.addView(makeButton("Install: ${dial.title}") {
+                    lifecycleScope.launch {
+                        dialStatus.text = "Downloading ${dial.title}..."
+                        DialMallClient.resolveBinUrl(dial, rid)
+                            .mapCatching { url -> DialMallClient.downloadBin(url).getOrThrow() }
+                            .onSuccess { bin -> WatchBleService.uploadWatchFace(bin) }
+                            .onFailure { e -> dialStatus.text = "Download error: ${e.message}" }
+                    }
+                })
+            }
+        }.onFailure { e -> dialStatus.text = "Dial Mall error: ${e.message}" }
+    }
+})
+root.addView(dialContainer)
+
+lifecycleScope.launch {
+    WatchFaceUploader.statusText.collect { dialStatus.text = "Dial Mall: $it" }
+}
         root.addView(scroll)
         setContentView(root)
 
