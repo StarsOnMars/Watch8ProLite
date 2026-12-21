@@ -37,6 +37,9 @@ class WatchBleService : Service() {
         const val ACTION_PUSH_WEATHER = "com.watch8pro.lite.PUSH_WEATHER"
         const val ACTION_RAISE_TO_WAKE = "com.watch8pro.lite.RAISE_TO_WAKE"
         const val ACTION_DND = "com.watch8pro.lite.DND"
+        const val ACTION_MEASURE_HR = "com.watch8pro.lite.MEASURE_HR"
+        const val ACTION_MEASURE_SPO2 = "com.watch8pro.lite.MEASURE_SPO2"
+        const val ACTION_MEASURE_BP = "com.watch8pro.lite.MEASURE_BP"
         const val ACTION_SEND_RAW = "com.watch8pro.lite.SEND_RAW"
         const val EXTRA_BYTES = "bytes"
         const val EXTRA_ENABLED = "enabled"
@@ -44,6 +47,13 @@ class WatchBleService : Service() {
         val connectionState = MutableStateFlow("Disconnected")
         val batteryLevel = MutableStateFlow<Int?>(null)
         val packetLog = MutableStateFlow<List<String>>(emptyList())
+
+        @Volatile
+        private var activeInstance: WatchBleService? = null
+
+        fun sendIfConnected(data: ByteArray) {
+            activeInstance?.enqueueWrite(data)
+        }
 
         fun log(msg: String) {
             packetLog.value = (packetLog.value + msg).takeLast(60)
@@ -53,17 +63,24 @@ class WatchBleService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var gatt: BluetoothGatt? = null
     private var uartWriteChar: BluetoothGattCharacteristic? = null
+    private var batteryChar: BluetoothGattCharacteristic? = null
     private val writeQueue = ArrayDeque<ByteArray>()
     private var isWriting = false
+
+    // Multi-chunk incoming 0xDF frame reassembly buffer
+    private var rxBuffer: ByteArray? = null
+    private var rxPos = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         startForegroundWithNotification("Ready — tap Connect")
     }
 
     override fun onDestroy() {
+        activeInstance = null
         disconnectWatch()
         serviceScope.cancel()
         super.onDestroy()
@@ -82,6 +99,9 @@ class WatchBleService : Service() {
             ACTION_DND -> enqueueWrite(
                 HryFineProtocol.buildDoNotDisturb(intent.getBooleanExtra(EXTRA_ENABLED, false))
             )
+            ACTION_MEASURE_HR -> enqueueWrite(HryFineProtocol.buildMeasureHeartRate(true))
+            ACTION_MEASURE_SPO2 -> enqueueWrite(HryFineProtocol.buildMeasureSpO2(true))
+            ACTION_MEASURE_BP -> enqueueWrite(HryFineProtocol.buildMeasureBloodPressure(true))
             ACTION_SEND_RAW -> intent.getByteArrayExtra(EXTRA_BYTES)?.let { enqueueWrite(it) }
         }
         return START_STICKY
@@ -101,8 +121,11 @@ class WatchBleService : Service() {
         gatt?.close()
         gatt = null
         uartWriteChar = null
+        batteryChar = null
         writeQueue.clear()
         isWriting = false
+        rxBuffer = null
+        rxPos = 0
         connectionState.value = "Disconnected"
         updateNotification("Disconnected")
     }
@@ -132,7 +155,7 @@ class WatchBleService : Service() {
 
     @Synchronized
     private fun enqueueWrite(data: ByteArray) {
-        // Split packets > 20 bytes into 20-byte BLE chunks
+        if (gatt == null || uartWriteChar == null) return
         var offset = 0
         while (offset < data.size) {
             val end = minOf(offset + 20, data.size)
@@ -170,11 +193,11 @@ class WatchBleService : Service() {
         }
     }
 
-    private fun enableNotifications(g: BluetoothGatt, ch: BluetoothGattCharacteristic) {
+    private fun enableNotifications(g: BluetoothGatt, ch: BluetoothGattCharacteristic): Boolean {
         g.setCharacteristicNotification(ch, true)
-        val cccd = ch.getDescriptor(HryFineProtocol.CCCD) ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+        val cccd = ch.getDescriptor(HryFineProtocol.CCCD) ?: return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == 0
         } else {
             @Suppress("DEPRECATION")
             cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
@@ -183,18 +206,50 @@ class WatchBleService : Service() {
         }
     }
 
-    private fun handleIncoming(uuid: UUID, value: ByteArray) {
-        if (uuid == HryFineProtocol.BATTERY_LEVEL && value.isNotEmpty()) {
-            batteryLevel.value = value[0].toInt() and 0xFF
+    @Synchronized
+    private fun handleIncoming(uuid: UUID, chunk: ByteArray) {
+        if (uuid == HryFineProtocol.BATTERY_LEVEL && chunk.isNotEmpty()) {
+            batteryLevel.value = chunk[0].toInt() and 0xFF
             return
         }
-        log("RX: ${value.toHex()}")
-        if (value.size >= 9 && value[0] == 0xDF.toByte() && value[4] == 0x05.toByte()) {
-            HealthParser.parse(value)
+        if (chunk.isEmpty()) return
+
+        // Transport ACK from watch (0xFD) — ignore
+        if (rxBuffer == null && chunk[0] == 0xFD.toByte()) {
+            log("RX ACK: ${chunk.toHex()}")
+            return
         }
-        if (value.isNotEmpty() && value[0] == 0xDF.toByte()) {
-            enqueueWrite(HryFineProtocol.buildAck())
+
+        // Start of a new 0xDF frame
+        if (rxBuffer == null) {
+            if (chunk[0] != 0xDF.toByte() || chunk.size < 4) {
+                log("RX: ${chunk.toHex()}")
+                return
+            }
+            val bodyLen = ((chunk[1].toInt() and 0xFF) shl 8) or (chunk[2].toInt() and 0xFF)
+            val totalLen = bodyLen + 4
+            if (totalLen <= 0 || totalLen > 1024) return
+            rxBuffer = ByteArray(totalLen)
+            rxPos = 0
         }
+
+        val buf = rxBuffer ?: return
+        val copyLen = minOf(chunk.size, buf.size - rxPos)
+        chunk.copyInto(buf, destinationOffset = rxPos, startIndex = 0, endIndex = copyLen)
+        rxPos += copyLen
+
+        // Wait until all 20-byte chunks arrive
+        if (rxPos < buf.size) return
+
+        val fullFrame = buf
+        rxBuffer = null
+        rxPos = 0
+
+        log("RX FULL: ${fullFrame.toHex()}")
+        if (fullFrame.size >= 9 && fullFrame[4] == 0x05.toByte()) {
+            HealthParser.parse(fullFrame)
+        }
+        enqueueWrite(HryFineProtocol.buildAck())
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
@@ -208,8 +263,11 @@ class WatchBleService : Service() {
                 connectionState.value = "Reconnecting..."
                 updateNotification("Watch out of range (auto-reconnecting)")
                 uartWriteChar = null
+                batteryChar = null
                 writeQueue.clear()
                 isWriting = false
+                rxBuffer = null
+                rxPos = 0
                 log("SYS: Disconnected (status=$status)")
             }
         }
@@ -221,19 +279,18 @@ class WatchBleService : Service() {
             uartWriteChar = uart?.getCharacteristic(HryFineProtocol.UART_WRITE)
             val uartNotify = uart?.getCharacteristic(HryFineProtocol.UART_NOTIFY)
 
-            if (uartNotify != null) {
-                enableNotifications(g, uartNotify)
-            } else {
-                syncAllSettings()
-            }
-
-            g.getService(HryFineProtocol.BATTERY_SERVICE)
+            batteryChar = g.getService(HryFineProtocol.BATTERY_SERVICE)
                 ?.getCharacteristic(HryFineProtocol.BATTERY_LEVEL)
-                ?.let { g.readCharacteristic(it) }
+
+            // Step 1: Enable UART notifications (battery read runs in onDescriptorWrite)
+            if (uartNotify == null || !enableNotifications(g, uartNotify)) {
+                readBatteryThenSync(g)
+            }
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) {
-            syncAllSettings()
+            // Step 2: Now that GATT is idle, read live battery level
+            readBatteryThenSync(g)
         }
 
         override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
@@ -245,16 +302,21 @@ class WatchBleService : Service() {
         ) {
             if (c.uuid == HryFineProtocol.BATTERY_LEVEL && value.isNotEmpty()) {
                 batteryLevel.value = value[0].toInt() and 0xFF
+                log("SYS: Battery ${batteryLevel.value}%")
             }
+            // Step 3: Push time, 12-hour, °F, weather, and live steps
+            syncAllSettings()
         }
 
         @Deprecated("Deprecated in API 33")
         override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
             @Suppress("DEPRECATION")
-            val v = c.value ?: return
-            if (c.uuid == HryFineProtocol.BATTERY_LEVEL && v.isNotEmpty()) {
+            val v = c.value
+            if (c.uuid == HryFineProtocol.BATTERY_LEVEL && v != null && v.isNotEmpty()) {
                 batteryLevel.value = v[0].toInt() and 0xFF
+                log("SYS: Battery ${batteryLevel.value}%")
             }
+            syncAllSettings()
         }
 
         override fun onCharacteristicChanged(
@@ -268,6 +330,15 @@ class WatchBleService : Service() {
             @Suppress("DEPRECATION")
             val v = c.value ?: return
             handleIncoming(c.uuid, v)
+        }
+    }
+
+    private fun readBatteryThenSync(g: BluetoothGatt) {
+        val bat = batteryChar
+        if (bat != null) {
+            g.readCharacteristic(bat)
+        } else {
+            syncAllSettings()
         }
     }
 
