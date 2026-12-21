@@ -20,12 +20,14 @@ data class DialItem(
 object DialMallClient {
     private const val BASE_URL = "https://dial.lhzl666.com/api/"
     private const val SIGN_KEY = "5317efb0d5949ae2144d3c8040cafdbb"
+    private const val APP_ID   = "hfa6481b99d"
 
     @Volatile
     var authCode: String = ""
 
     /** Matches SignUtils.getSign(): sorted k=v&...key=SIGN_KEY -> lowercase MD5. */
     private fun sign(params: MutableMap<String, String>, includeAuth: Boolean): String {
+        params["appid"] = APP_ID
         params["time"] = (System.currentTimeMillis() / 1000L).toString()
         if (includeAuth && authCode.isNotEmpty()) {
             params["authcode"] = authCode
