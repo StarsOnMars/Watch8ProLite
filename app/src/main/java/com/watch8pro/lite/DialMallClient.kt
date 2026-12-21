@@ -32,7 +32,7 @@ object DialMallClient {
         params["bundle_id"] = "3"
         params["lang"] = "en"
         params["nonce"] = (100000..999999).random().toString()
-        params["time"] = (System.currentTimeMillis() / 1000L).toString()
+        params["timestamp"] = (System.currentTimeMillis() / 1000L).toString()
         if (includeAuth && authCode.isNotEmpty()) {
             params["authcode"] = authCode
         }
