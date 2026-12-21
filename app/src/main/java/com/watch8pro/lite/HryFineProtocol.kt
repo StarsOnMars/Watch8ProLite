@@ -129,6 +129,18 @@ object HryFineProtocol {
     fun buildRealTimeSteps(enable: Boolean): ByteArray =
         buildFrame(cmd = 0x05, sub = 0x06, payload = byteArrayOf(if (enable) 0x01 else 0x00))
 
+        /** CMD 0x02, SUB 0x0D (13): Start/stop live Heart Rate measurement. */
+    fun buildMeasureHeartRate(enable: Boolean = true): ByteArray =
+        buildFrame(cmd = 0x02, sub = 0x0D, payload = byteArrayOf(if (enable) 0x01 else 0x00))
+
+    /** CMD 0x02, SUB 0x0E (14): Start/stop live Blood Pressure measurement. */
+    fun buildMeasureBloodPressure(enable: Boolean = true): ByteArray =
+        buildFrame(cmd = 0x02, sub = 0x0E, payload = byteArrayOf(if (enable) 0x01 else 0x00))
+
+    /** CMD 0x02, SUB 0x1C (28): Start/stop live SpO2 (Blood Oxygen) measurement. */
+    fun buildMeasureSpO2(enable: Boolean = true): ByteArray =
+        buildFrame(cmd = 0x02, sub = 0x1C, payload = byteArrayOf(if (enable) 0x01 else 0x00))
+
     /** CMD 0x02, SUB 0x12 (18): Push notification text to watch (max 196 UTF-8 bytes). */
     fun buildNotification(appId: Byte, title: String, text: String): ByteArray {
         val combined = if (title.isNotBlank() && text.isNotBlank()) "$title: $text" else "$title$text"
