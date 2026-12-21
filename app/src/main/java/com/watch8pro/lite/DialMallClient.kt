@@ -26,8 +26,12 @@ object DialMallClient {
     var authCode: String = ""
 
     /** Matches SignUtils.getSign(): sorted k=v&...key=SIGN_KEY -> lowercase MD5. */
+    /** Matches Constans.getPubQueryMap() + SignUtils.getSign(). */
     private fun sign(params: MutableMap<String, String>, includeAuth: Boolean): String {
         params["appid"] = APP_ID
+        params["bundle_id"] = "3"
+        params["lang"] = "en"
+        params["nonce"] = (100000..999999).random().toString()
         params["time"] = (System.currentTimeMillis() / 1000L).toString()
         if (includeAuth && authCode.isNotEmpty()) {
             params["authcode"] = authCode
