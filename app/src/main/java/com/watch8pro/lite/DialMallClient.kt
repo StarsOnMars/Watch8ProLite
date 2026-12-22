@@ -93,7 +93,7 @@ object DialMallClient {
                 val params = mutableMapOf(
                     "rid" to rid.toString(),
                     "format_id" to FORMAT_ID,
-                    "shape" to "0",
+                    "shape" to "1",
                     "feature" to "1F",
                     "is_payment" to "0",
                     "page" to page.toString(),
