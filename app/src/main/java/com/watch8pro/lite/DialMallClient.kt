@@ -18,6 +18,13 @@ data class DialItem(
     val previewUrl: String
 )
 
+data class DialPageResult(
+    val dials: List<DialItem>,
+    val currentPage: Int,
+    val lastPage: Int,
+    val total: Int
+)
+
 object DialMallClient {
     private const val BASE_URL = "https://dial.lhzl666.com/api/"
     private const val SIGN_KEY = "5317efb0d5949ae2144d3c8040cafdbb"
@@ -74,8 +81,8 @@ object DialMallClient {
             }
         }
 
-    /** Fetches the Dial Mall catalog for your watch's resolution ID (rid). */
-    suspend fun fetchDials(rid: Int, page: Int = 1): Result<List<DialItem>> =
+    /** Fetches a page of the Dial Mall catalog for your watch's resolution ID (rid). */
+    suspend fun fetchDials(rid: Int, page: Int = 1): Result<DialPageResult> =
         withContext(Dispatchers.IO) {
             runCatching {
                 if (authCode.isBlank()) login().getOrThrow()
@@ -91,7 +98,7 @@ object DialMallClient {
                 val arr = data?.optJSONArray("data")
                     ?: error(json.optString("msg", "No dials found for rid=$rid"))
 
-                buildList {
+                val items = buildList {
                     for (i in 0 until arr.length()) {
                         val obj = arr.getJSONObject(i)
                         val id = obj.optString("id")
@@ -105,6 +112,13 @@ object DialMallClient {
                         }
                     }
                 }
+
+                DialPageResult(
+                    dials = items,
+                    currentPage = data.optInt("current_page", page),
+                    lastPage = data.optInt("last_page", page).coerceAtLeast(1),
+                    total = data.optInt("total", items.size)
+                )
             }
         }
 
@@ -112,33 +126,53 @@ object DialMallClient {
     suspend fun resolveBinUrl(dial: DialItem, rid: Int): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
-                if (dial.binUrl.startsWith("http")) return@runCatching normalizeUrl(dial.binUrl)
+                if (dial.binUrl.isNotBlank()) return@runCatching normalizeUrl(dial.binUrl)
 
-                fetchOwnerBinUrl(dial.id, rid)?.let { return@runCatching normalizeUrl(it) }
+                // 1. Try order/get_owner_detail directly (works if already owned)
+                val firstTry = fetchOwnerDetail(dial.id, rid, orderId = null)
+                extractBinUrl(firstTry)?.let { return@runCatching normalizeUrl(it) }
 
+                // 2. Claim the free dial via order/create_order_by_now
                 val orderParams = mutableMapOf(
                     "dial_id" to dial.id,
                     "rid" to rid.toString()
                 )
                 orderParams["sign"] = sign(orderParams, includeAuth = true)
-                postForm(BASE_URL + "order/create_order_by_now", orderParams)
+                val orderRes = postForm(BASE_URL + "order/create_order_by_now", orderParams)
 
-                fetchOwnerBinUrl(dial.id, rid)?.let { normalizeUrl(it) }
-                    ?: error("Could not find .bin URL in owner detail response")
+                // Some responses include bin_file directly on the order object
+                extractBinUrl(orderRes)?.let { return@runCatching normalizeUrl(it) }
+
+                val orderData = orderRes.optJSONObject("data")
+                val orderId = orderData?.optString("order_id")?.ifBlank {
+                    orderData.optString("id")
+                }?.ifBlank { null }
+
+                // 3. Re-query order/get_owner_detail (passing order_id if returned)
+                val secondTry = fetchOwnerDetail(dial.id, rid, orderId = orderId)
+                extractBinUrl(secondTry)?.let { return@runCatching normalizeUrl(it) }
+
+                error("No bin_file found. order=$orderRes | detail=$secondTry")
             }
         }
 
-    private fun fetchOwnerBinUrl(dialId: String, rid: Int): String? {
+    private fun fetchOwnerDetail(dialId: String, rid: Int, orderId: String?): JSONObject {
         val params = mutableMapOf(
             "dial_id" to dialId,
             "rid" to rid.toString()
         )
+        if (!orderId.isNullOrBlank()) {
+            params["order_id"] = orderId
+        }
         params["sign"] = sign(params, includeAuth = true)
-        val json = getQuery(BASE_URL + "order/get_owner_detail", params)
+        return getQuery(BASE_URL + "order/get_owner_detail", params)
+    }
+
+    private fun extractBinUrl(json: JSONObject): String? {
         val data = json.optJSONObject("data") ?: return null
         return listOf("bin_file", "file_url", "down_url", "bin_url", "url")
-            .map { data.optString(it) }
-            .firstOrNull { it.startsWith("http") }
+            .map { data.optString(it).trim() }
+            .firstOrNull { it.isNotBlank() && it != "null" }
     }
 
     /** Downloads the raw .bin watch face bytes. */
