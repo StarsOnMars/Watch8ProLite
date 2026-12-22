@@ -229,6 +229,8 @@ class MainActivity : ComponentActivity() {
                                         DialMallClient.downloadBin(url).getOrThrow()
                                     }
                                     .onSuccess { bin ->
+                                        val head = bin.take(8).joinToString(" ") { "%02X".format(it) }
+                                        WatchBleService.log("DIAL: ${bin.size} bytes | head=$head")
                                         dialStatus.text = "Uploading ${dial.title} (${bin.size / 1024} KB)..."
                                         WatchBleService.uploadWatchFace(bin)
                                     }
