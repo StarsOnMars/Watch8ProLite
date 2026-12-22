@@ -1,10 +1,13 @@
 package com.watch8pro.lite
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -23,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
+import javax.net.ssl.HttpsURLConnection
 
 class MainActivity : ComponentActivity() {
 
@@ -53,7 +57,7 @@ class MainActivity : ComponentActivity() {
             setPadding(0, 0, 0, 8)
         }
         val statusText = TextView(this).apply {
-            text = "Status: Disconnected"
+            text = "Status: Disconnected | Battery: --%"
             textSize = 14f
             setTextColor(Color.parseColor("#9AA4B2"))
             setPadding(0, 0, 0, 20)
@@ -65,21 +69,67 @@ class MainActivity : ComponentActivity() {
         root.addView(makeButton("Connect") {
             sendServiceAction(WatchBleService.ACTION_CONNECT)
         })
-
         root.addView(makeButton("Disconnect") {
             sendServiceAction(WatchBleService.ACTION_DISCONNECT)
         })
-
+        root.addView(makeButton("Sync Time & Settings") {
+            sendServiceAction(WatchBleService.ACTION_SYNC_ALL)
+        })
         root.addView(makeButton("Find My Watch") {
             sendServiceAction(WatchBleService.ACTION_FIND_WATCH)
         })
-
         root.addView(makeButton("Sync Weather Now") {
             sendServiceAction(WatchBleService.ACTION_PUSH_WEATHER)
         })
 
+        // --- Live Health Telemetry ---
+        val healthHeader = TextView(this).apply {
+            text = "Health Telemetry"
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            setPadding(0, 28, 0, 8)
+        }
+        val healthText = TextView(this).apply {
+            text = "Steps: --  |  HR: -- bpm\nSpO2: --%  |  BP: --/--"
+            textSize = 15f
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setBackgroundColor(Color.parseColor("#1A1F29"))
+            setPadding(24, 20, 24, 20)
+        }
+        val measureRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 8, 0, 8) }
+        }
+        measureRow.addView(makeRowButton("Measure HR") {
+            sendServiceAction(WatchBleService.ACTION_MEASURE_HR)
+        })
+        measureRow.addView(makeRowButton("Measure SpO2") {
+            sendServiceAction(WatchBleService.ACTION_MEASURE_SPO2)
+        })
+        measureRow.addView(makeRowButton("Measure BP") {
+            sendServiceAction(WatchBleService.ACTION_MEASURE_BP)
+        })
+
+        root.addView(healthHeader)
+        root.addView(healthText)
+        root.addView(measureRow)
+
+        // --- Notifications ---
+        val notifHeader = TextView(this).apply {
+            text = "Notifications"
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            setPadding(0, 24, 0, 8)
+        }
+        root.addView(notifHeader)
         root.addView(makeButton("Notification Access Settings") {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        })
+        root.addView(makeButton("Select Notification Apps") {
+            showAppPickerDialog()
         })
 
         // --- Dial Mall Section ---
@@ -87,7 +137,7 @@ class MainActivity : ComponentActivity() {
             text = "Dial Mall"
             textSize = 18f
             setTextColor(Color.WHITE)
-            setPadding(0, 32, 0, 4)
+            setPadding(0, 28, 0, 4)
         }
         val dialStatus = TextView(this).apply {
             text = "Dial Mall: Idle"
@@ -178,23 +228,100 @@ class MainActivity : ComponentActivity() {
         })
         root.addView(dialContainer)
 
+        // --- BLE Packet Log (TX/RX Bytes) ---
+        val logHeader = TextView(this).apply {
+            text = "BLE Packet Log (TX / RX)"
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            setPadding(0, 28, 0, 8)
+        }
+        val packetLogView = TextView(this).apply {
+            text = "Waiting for BLE traffic..."
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#38BDF8"))
+            setBackgroundColor(Color.parseColor("#111622"))
+            setPadding(20, 20, 20, 20)
+        }
+        root.addView(logHeader)
+        root.addView(packetLogView)
+
         // Attach root to ScrollView ONCE and setContentView ONCE
         outerScroll.addView(root)
         setContentView(outerScroll)
 
-        // Observe live BLE connection state
-        lifecycleScope.launch {
-            WatchBleService.connectionState.collect { state ->
-                statusText.text = "Status: $state"
-            }
+        // --- Live State Observers ---
+        var currentConn = "Disconnected"
+        var currentBat: Int? = null
+        fun refreshStatus() {
+            val batStr = currentBat?.let { "$it%" } ?: "--%"
+            statusText.text = "Status: $currentConn | Battery: $batStr"
         }
 
-        // Observe watch-face uploader progress
+        lifecycleScope.launch {
+            WatchBleService.connectionState.collect {
+                currentConn = it
+                refreshStatus()
+            }
+        }
+        lifecycleScope.launch {
+            WatchBleService.batteryLevel.collect {
+                currentBat = it
+                refreshStatus()
+            }
+        }
         lifecycleScope.launch {
             WatchFaceUploader.statusText.collect { status ->
                 dialStatus.text = "Dial Mall: $status"
             }
         }
+        lifecycleScope.launch {
+            WatchBleService.packetLog.collect { lines ->
+                packetLogView.text = if (lines.isEmpty()) {
+                    "Waiting for BLE traffic..."
+                } else {
+                    lines.asReversed().joinToString("\n")
+                }
+            }
+        }
+
+        // Observe HealthParser telemetry
+        fun refreshHealth() {
+            val s = HealthParser.steps.value
+            val hr = HealthParser.heartRate.value
+            val sp = HealthParser.spo2.value
+            val bp = HealthParser.bloodPressure.value
+            healthText.text = "Steps: $s  |  HR: $hr bpm\nSpO2: $sp%  |  BP: $bp"
+        }
+        lifecycleScope.launch { HealthParser.steps.collect { refreshHealth() } }
+        lifecycleScope.launch { HealthParser.heartRate.collect { refreshHealth() } }
+        lifecycleScope.launch { HealthParser.spo2.collect { refreshHealth() } }
+        lifecycleScope.launch { HealthParser.bloodPressure.collect { refreshHealth() } }
+    }
+
+    private fun showAppPickerDialog() {
+        val prefs = getSharedPreferences("watch8_prefs", MODE_PRIVATE)
+        val saved = prefs.getStringSet("allowed_packages", emptySet())?.toMutableSet() ?: mutableSetOf()
+
+        val pm = packageManager
+        val apps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
+            .filter { pm.getLaunchIntentForPackage(it.packageName) != null }
+            .sortedBy { pm.getApplicationLabel(it).toString().lowercase() }
+
+        val labels = apps.map { pm.getApplicationLabel(it).toString() }.toTypedArray()
+        val packages = apps.map { it.packageName }
+        val checked = BooleanArray(apps.size) { i -> saved.contains(packages[i]) }
+
+        AlertDialog.Builder(this)
+            .setTitle("Select Notification Apps")
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                if (isChecked) saved.add(packages[which]) else saved.remove(packages[which])
+            }
+            .setPositiveButton("Save") { _, _ ->
+                prefs.edit().putStringSet("allowed_packages", saved).apply()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun sendServiceAction(action: String) {
@@ -218,6 +345,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun makeRowButton(label: String, onClick: () -> Unit): Button {
+        return Button(this).apply {
+            text = label
+            textSize = 12f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#1D4ED8"))
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+            ).apply { setMargins(4, 0, 4, 0) }
+            setOnClickListener { onClick() }
+        }
+    }
+
     private fun loadPreviewInto(url: String, imageView: ImageView, onError: ((String) -> Unit)? = null) {
         if (url.isBlank()) {
             onError?.invoke("Empty preview URL")
@@ -231,6 +374,12 @@ class MainActivity : ComponentActivity() {
                         readTimeout = 10000
                         instanceFollowRedirects = true
                         setRequestProperty("User-Agent", "Mozilla/5.0")
+                        if (this is HttpsURLConnection) {
+                            setHostnameVerifier { hostname, session ->
+                                hostname.endsWith("768.plus", ignoreCase = true) ||
+                                    HttpsURLConnection.getDefaultHostnameVerifier().verify(hostname, session)
+                            }
+                        }
                     }
                     conn.inputStream.use { BitmapFactory.decodeStream(it) }
                         ?: error("BitmapFactory returned null (HTTP ${conn.responseCode})")
