@@ -1,5 +1,6 @@
 package com.watch8pro.lite
 
+import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -175,7 +176,7 @@ object DialMallClient {
             .firstOrNull { it.isNotBlank() && it != "null" }
     }
 
-    /** Downloads the raw .bin watch face bytes. */
+    /** Downloads the .bin watch face and Base64-decodes it if the CDN returned Base64 text. */
     suspend fun downloadBin(url: String): Result<ByteArray> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -191,9 +192,29 @@ object DialMallClient {
                         }
                     }
                 }
-                conn.inputStream.use { it.readBytes() }
+                val rawBytes = conn.inputStream.use { it.readBytes() }
+                if (isLikelyBase64(rawBytes)) {
+                    Base64.decode(rawBytes, Base64.DEFAULT)
+                } else {
+                    rawBytes
+                }
             }
         }
+
+    private fun isLikelyBase64(bytes: ByteArray): Boolean {
+        if (bytes.size < 16) return false
+        val sampleLen = minOf(bytes.size, 64)
+        for (i in 0 until sampleLen) {
+            val c = bytes[i].toInt() and 0xFF
+            val ok = (c in 'A'.code..'Z'.code) ||
+                (c in 'a'.code..'z'.code) ||
+                (c in '0'.code..'9'.code) ||
+                c == '+'.code || c == '/'.code || c == '='.code ||
+                c == '\n'.code || c == '\r'.code
+            if (!ok) return false
+        }
+        return true
+    }
 
     private fun normalizeUrl(raw: String): String = when {
         raw.startsWith("http://") || raw.startsWith("https://") -> raw
