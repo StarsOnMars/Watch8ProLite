@@ -9,6 +9,7 @@ import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.TreeMap
 import java.util.UUID
+import javax.net.ssl.HttpsURLConnection
 
 data class DialItem(
     val id: String,
@@ -98,13 +99,7 @@ object DialMallClient {
                             obj.optString("title", "Dial #$id")
                         }
                         val rawPreview = obj.optString("preview").ifBlank { obj.optString("thumb") }
-                        val preview = when {
-                            rawPreview.startsWith("http://") -> rawPreview.replaceFirst("http://", "https://")
-                            rawPreview.startsWith("https://") -> rawPreview
-                            rawPreview.startsWith("/") -> "https://dial.lhzl666.com$rawPreview"
-                            rawPreview.isNotBlank() -> "https://dial.lhzl666.com/$rawPreview"
-                            else -> ""
-                        }
+                        val preview = normalizeUrl(rawPreview)
                         if (id.isNotBlank()) {
                             add(DialItem(id = id, title = name, binUrl = "", previewUrl = preview))
                         }
@@ -117,9 +112,9 @@ object DialMallClient {
     suspend fun resolveBinUrl(dial: DialItem, rid: Int): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
-                if (dial.binUrl.startsWith("http")) return@runCatching dial.binUrl
+                if (dial.binUrl.startsWith("http")) return@runCatching normalizeUrl(dial.binUrl)
 
-                fetchOwnerBinUrl(dial.id, rid)?.let { return@runCatching it }
+                fetchOwnerBinUrl(dial.id, rid)?.let { return@runCatching normalizeUrl(it) }
 
                 val orderParams = mutableMapOf(
                     "dial_id" to dial.id,
@@ -128,7 +123,7 @@ object DialMallClient {
                 orderParams["sign"] = sign(orderParams, includeAuth = true)
                 postForm(BASE_URL + "order/create_order_by_now", orderParams)
 
-                fetchOwnerBinUrl(dial.id, rid)
+                fetchOwnerBinUrl(dial.id, rid)?.let { normalizeUrl(it) }
                     ?: error("Could not find .bin URL in owner detail response")
             }
         }
@@ -150,13 +145,29 @@ object DialMallClient {
     suspend fun downloadBin(url: String): Result<ByteArray> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                val safeUrl = normalizeUrl(url)
+                val conn = (URL(safeUrl).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 15000
                     readTimeout = 30000
+                    instanceFollowRedirects = true
+                    if (this is HttpsURLConnection) {
+                        setHostnameVerifier { hostname, session ->
+                            hostname.endsWith("768.plus", ignoreCase = true) ||
+                                HttpsURLConnection.getDefaultHostnameVerifier().verify(hostname, session)
+                        }
+                    }
                 }
                 conn.inputStream.use { it.readBytes() }
             }
         }
+
+    private fun normalizeUrl(raw: String): String = when {
+        raw.startsWith("http://") -> raw.replaceFirst("http://", "https://")
+        raw.startsWith("https://") -> raw
+        raw.startsWith("/") -> "https://dial.lhzl666.com$raw"
+        raw.isNotBlank() -> "https://dial.lhzl666.com/$raw"
+        else -> ""
+    }
 
     private fun getQuery(url: String, params: Map<String, String>): JSONObject {
         val qs = params.entries.joinToString("&") { (k, v) ->
