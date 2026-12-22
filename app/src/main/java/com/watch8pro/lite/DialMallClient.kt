@@ -32,7 +32,7 @@ object DialMallClient {
     private const val APP_ID   = "hfa6481b99d"
 
     // TODO: Set to the literal string from PlatformUtils.getFormatId() (e.g., "1" or "2")
-    private const val FORMAT_ID = "8"
+    private const val FORMAT_ID = "2"
 
     @Volatile
     var authCode: String = ""
@@ -95,6 +95,7 @@ object DialMallClient {
                     "format_id" to FORMAT_ID,
                     "shape" to "1",
                     "feature" to "1F",
+                    "binsize" to "274432",
                     "is_payment" to "0",
                     "page" to page.toString(),
                     "limit" to "20"
