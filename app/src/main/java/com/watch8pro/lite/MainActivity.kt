@@ -16,6 +16,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
+import android.graphics.BitmapFactory
+import android.view.Gravity
+import android.widget.ImageView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.net.URL
 
 class MainActivity : ComponentActivity() {
 
@@ -25,12 +31,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0F1115"))
-            setPadding(48, 100, 48, 48)
-        }
+        
+        val outerScroll = ScrollView(this).apply {
+    setBackgroundColor(Color.parseColor("#0F1115"))
+    isFillViewport = true
+}
+val root = LinearLayout(this).apply {
+    orientation = LinearLayout.VERTICAL
+    setPadding(36, 48, 36, 48)
+}
+outerScroll.addView(root)
+setContentView(outerScroll)
 
         val statusText = TextView(this).apply {
             text = "Status: Disconnected"
@@ -111,24 +122,63 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         })
         root.addView(makeButton("Disconnect") { sendServiceAction(WatchBleService.ACTION_DISCONNECT) })
-        val dialStatus = TextView(this).apply {
+       val dialStatus = TextView(this).apply {
     text = "Dial Mall: Idle"
     textSize = 13f
     setTextColor(Color.parseColor("#9AA4B2"))
-    setPadding(0, 12, 0, 8)
+    setPadding(0, 16, 0, 8)
 }
-val dialContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+val dialContainer = LinearLayout(this).apply {
+    orientation = LinearLayout.VERTICAL
+}
 
 root.addView(dialStatus)
-root.addView(makeButton("Load Dial Mall (Guest / Account)") {
+root.addView(makeButton("Load Dial Mall") {
     lifecycleScope.launch {
         dialStatus.text = "Loading Dial Mall..."
         val rid = WatchBleService.deviceRid.value
         DialMallClient.fetchDials(rid).onSuccess { dials ->
-            dialStatus.text = "Loaded ${dials.size} dials (tap one to install)"
+            dialStatus.text = "Loaded ${dials.size} dials (scroll down to browse)"
             dialContainer.removeAllViews()
-            dials.take(8).forEach { dial ->
-                dialContainer.addView(makeButton("Install: ${dial.title}") {
+
+            dials.forEach { dial ->
+                val row = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundColor(Color.parseColor("#1A1F29"))
+                    setPadding(20, 20, 20, 20)
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { setMargins(0, 8, 0, 8) }
+                }
+
+                val thumb = ImageView(this@MainActivity).apply {
+                    layoutParams = LinearLayout.LayoutParams(200, 200).apply {
+                        setMargins(0, 0, 24, 0)
+                    }
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setBackgroundColor(Color.parseColor("#0F1115"))
+                }
+                loadPreviewInto(dial.previewUrl, thumb)
+
+                val rightCol = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        1f
+                    )
+                }
+
+                val titleView = TextView(this@MainActivity).apply {
+                    text = dial.title
+                    textSize = 15f
+                    setTextColor(Color.WHITE)
+                    setPadding(0, 0, 0, 12)
+                }
+
+                val installBtn = makeButton("Install") {
                     lifecycleScope.launch {
                         dialStatus.text = "Downloading ${dial.title}..."
                         DialMallClient.resolveBinUrl(dial, rid)
@@ -136,11 +186,22 @@ root.addView(makeButton("Load Dial Mall (Guest / Account)") {
                             .onSuccess { bin -> WatchBleService.uploadWatchFace(bin) }
                             .onFailure { e -> dialStatus.text = "Download error: ${e.message}" }
                     }
-                })
+                }
+
+                rightCol.addView(titleView)
+                rightCol.addView(installBtn)
+                row.addView(thumb)
+                row.addView(rightCol)
+                dialContainer.addView(row)
             }
         }.onFailure { e -> dialStatus.text = "Dial Mall error: ${e.message}" }
     }
 })
+root.addView(dialContainer)
+
+lifecycleScope.launch {
+    WatchFaceUploader.statusText.collect { dialStatus.text = "Dial Mall: $it" }
+}
 root.addView(dialContainer)
 
 lifecycleScope.launch {
@@ -187,4 +248,18 @@ lifecycleScope.launch {
         val intent = Intent(this, WatchBleService::class.java).apply { this.action = action }
         startForegroundService(intent)
     }
+
+    private fun loadPreviewInto(url: String, imageView: ImageView) {
+    if (!url.startsWith("http")) return
+    lifecycleScope.launch {
+        val bmp = withContext(Dispatchers.IO) {
+            runCatching {
+                URL(url).openStream().use { BitmapFactory.decodeStream(it) }
+            }.getOrNull()
+        }
+        if (bmp != null) {
+            imageView.setImageBitmap(bmp)
+        }
+    }
+}
 }
