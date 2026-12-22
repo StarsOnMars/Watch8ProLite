@@ -162,8 +162,7 @@ object DialMallClient {
         }
 
     private fun normalizeUrl(raw: String): String = when {
-        raw.startsWith("http://") -> raw.replaceFirst("http://", "https://")
-        raw.startsWith("https://") -> raw
+        raw.startsWith("http://") || raw.startsWith("https://") -> raw
         raw.startsWith("/") -> "https://dial.lhzl666.com$raw"
         raw.isNotBlank() -> "https://dial.lhzl666.com/$raw"
         else -> ""
