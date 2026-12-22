@@ -21,6 +21,7 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
 import java.net.URL
 
 class MainActivity : ComponentActivity() {
@@ -108,7 +109,7 @@ class MainActivity : ComponentActivity() {
                     dialStatus.text = "Loaded ${dials.size} dials (rid=$rid) — scroll down"
                     dialContainer.removeAllViews()
 
-                    dials.forEach { dial ->
+                    dials.forEachIndexed { index, dial ->
                         val row = LinearLayout(this@MainActivity).apply {
                             orientation = LinearLayout.HORIZONTAL
                             gravity = Gravity.CENTER_VERTICAL
@@ -127,7 +128,9 @@ class MainActivity : ComponentActivity() {
                             scaleType = ImageView.ScaleType.FIT_CENTER
                             setBackgroundColor(Color.parseColor("#0F1115"))
                         }
-                        loadPreviewInto(dial.previewUrl, thumb)
+                        loadPreviewInto(dial.previewUrl, thumb) { err ->
+                            if (index == 0) dialStatus.text = "Thumb error: $err"
+                        }
 
                         val rightCol = LinearLayout(this@MainActivity).apply {
                             orientation = LinearLayout.VERTICAL
@@ -215,16 +218,28 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun loadPreviewInto(url: String, imageView: ImageView) {
-        if (!url.startsWith("http")) return
+    private fun loadPreviewInto(url: String, imageView: ImageView, onError: ((String) -> Unit)? = null) {
+        if (url.isBlank()) {
+            onError?.invoke("Empty preview URL")
+            return
+        }
         lifecycleScope.launch {
-            val bmp = withContext(Dispatchers.IO) {
+            val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    URL(url).openStream().use { BitmapFactory.decodeStream(it) }
-                }.getOrNull()
+                    val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 10000
+                        readTimeout = 10000
+                        instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "Mozilla/5.0")
+                    }
+                    conn.inputStream.use { BitmapFactory.decodeStream(it) }
+                        ?: error("BitmapFactory returned null (HTTP ${conn.responseCode})")
+                }
             }
-            if (bmp != null) {
+            result.onSuccess { bmp ->
                 imageView.setImageBitmap(bmp)
+            }.onFailure { e ->
+                onError?.invoke("${e.message} [$url]")
             }
         }
     }
