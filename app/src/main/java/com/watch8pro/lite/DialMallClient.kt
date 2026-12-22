@@ -25,8 +25,7 @@ object DialMallClient {
     @Volatile
     var authCode: String = ""
 
-    /** Matches SignUtils.getSign(): sorted k=v&...key=SIGN_KEY -> lowercase MD5. */
-    /** Matches Constans.getPubQueryMap() + SignUtils.getSign(). */
+    /** Matches Constans.getPubQueryMap() + SignUtils.getSign() + StringUtils.md5Encode32() (UPPERCASE). */
     private fun sign(params: MutableMap<String, String>, includeAuth: Boolean): String {
         params["appid"] = APP_ID
         params["bundle_id"] = "3"
@@ -45,7 +44,7 @@ object DialMallClient {
         }
         sb.append("key=").append(SIGN_KEY)
         val digest = MessageDigest.getInstance("MD5").digest(sb.toString().toByteArray())
-        return digest.joinToString("") { "%02x".format(it) }
+        return digest.joinToString("") { "%02X".format(it) }
     }
 
     /** Logs in with an existing HryFine email/password, or anonymously if email is blank. */
@@ -88,41 +87,59 @@ object DialMallClient {
 
                 val json = getQuery(BASE_URL + "dial/get_list", params)
                 val data = json.optJSONObject("data")
-                val arr = data?.optJSONArray("data") ?: data?.optJSONArray("list")
+                val arr = data?.optJSONArray("data")
                     ?: error(json.optString("msg", "No dials found for rid=$rid"))
 
                 buildList {
                     for (i in 0 until arr.length()) {
                         val obj = arr.getJSONObject(i)
-                        val id = obj.optString("id", obj.optString("dial_id"))
-                        val title = obj.optString("title", "Dial #$id")
-                        val binUrl = obj.optString("bin_file", obj.optString("file_url"))
-                        val preview = obj.optString("thumb", obj.optString("img_url"))
+                        val id = obj.optString("id")
+                        val name = obj.optString("alias_en").ifBlank {
+                            obj.optString("title", "Dial #$id")
+                        }
+                        val preview = obj.optString("preview", obj.optString("thumb"))
                         if (id.isNotBlank()) {
-                            add(DialItem(id = id, title = title, binUrl = binUrl, previewUrl = preview))
+                            add(DialItem(id = id, title = name, binUrl = "", previewUrl = preview))
                         }
                     }
                 }
             }
         }
 
-    /** Resolves a dial's .bin URL via dial/get_detail if not already in the list item. */
+    /** Claims a free dial if needed and fetches its .bin download URL from order/get_owner_detail. */
     suspend fun resolveBinUrl(dial: DialItem, rid: Int): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
                 if (dial.binUrl.startsWith("http")) return@runCatching dial.binUrl
-                val params = mutableMapOf(
-                    "id" to dial.id,
+
+                // 1. Try order/get_owner_detail directly (works if already owned)
+                fetchOwnerBinUrl(dial.id, rid)?.let { return@runCatching it }
+
+                // 2. Otherwise claim the free dial via order/create_order_by_now, then fetch detail
+                val orderParams = mutableMapOf(
+                    "dial_id" to dial.id,
                     "rid" to rid.toString()
                 )
-                params["sign"] = sign(params, includeAuth = true)
-                val json = getQuery(BASE_URL + "dial/get_detail", params)
-                val data = json.optJSONObject("data") ?: error("Missing dial detail")
-                data.optString("bin_file", data.optString("file_url"))
-                    .takeIf { it.startsWith("http") }
-                    ?: error("No .bin download URL in detail response")
+                orderParams["sign"] = sign(orderParams, includeAuth = true)
+                postForm(BASE_URL + "order/create_order_by_now", orderParams)
+
+                fetchOwnerBinUrl(dial.id, rid)
+                    ?: error("Could not find .bin URL in owner detail response")
             }
         }
+
+    private fun fetchOwnerBinUrl(dialId: String, rid: Int): String? {
+        val params = mutableMapOf(
+            "dial_id" to dialId,
+            "rid" to rid.toString()
+        )
+        params["sign"] = sign(params, includeAuth = true)
+        val json = getQuery(BASE_URL + "order/get_owner_detail", params)
+        val data = json.optJSONObject("data") ?: return null
+        return listOf("bin_file", "file_url", "down_url", "bin_url", "url")
+            .map { data.optString(it) }
+            .firstOrNull { it.startsWith("http") }
+    }
 
     /** Downloads the raw .bin watch face bytes. */
     suspend fun downloadBin(url: String): Result<ByteArray> =
