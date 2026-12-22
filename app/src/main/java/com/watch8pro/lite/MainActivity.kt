@@ -3,7 +3,6 @@ package com.watch8pro.lite
 import android.Manifest
 import android.app.AlertDialog
 import android.content.Intent
-import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -90,8 +89,8 @@ class MainActivity : ComponentActivity() {
             setPadding(0, 28, 0, 8)
         }
         val healthText = TextView(this).apply {
-            text = "Steps: --  |  HR: -- bpm\nSpO2: --%  |  BP: --/--"
-            textSize = 15f
+            text = "Steps: --  |  HR: -- bpm  |  SpO2: --%\nLast event: --"
+            textSize = 14f
             setTextColor(Color.parseColor("#E2E8F0"))
             setBackgroundColor(Color.parseColor("#1A1F29"))
             setPadding(24, 20, 24, 20)
@@ -284,19 +283,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-
-        // Observe HealthParser telemetry
-        fun refreshHealth() {
-            val s = HealthParser.steps.value
-            val hr = HealthParser.heartRate.value
-            val sp = HealthParser.spo2.value
-            val bp = HealthParser.bloodPressure.value
-            healthText.text = "Steps: $s  |  HR: $hr bpm\nSpO2: $sp%  |  BP: $bp"
+        lifecycleScope.launch {
+            HealthParser.state.collect { h ->
+                val steps = h.steps?.toString() ?: "--"
+                val hr = h.heartRateBpm?.toString() ?: "--"
+                val spo2 = h.spo2?.toString() ?: "--"
+                val last = h.lastRawHealthEvent ?: "--"
+                healthText.text = "Steps: $steps  |  HR: $hr bpm  |  SpO2: $spo2%\nLast event: $last"
+            }
         }
-        lifecycleScope.launch { HealthParser.steps.collect { refreshHealth() } }
-        lifecycleScope.launch { HealthParser.heartRate.collect { refreshHealth() } }
-        lifecycleScope.launch { HealthParser.spo2.collect { refreshHealth() } }
-        lifecycleScope.launch { HealthParser.bloodPressure.collect { refreshHealth() } }
     }
 
     private fun showAppPickerDialog() {
