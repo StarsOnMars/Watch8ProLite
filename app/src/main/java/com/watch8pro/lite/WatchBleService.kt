@@ -302,6 +302,7 @@ class WatchBleService : Service() {
     }
 
     private fun parseFeatureBytes(b: ByteArray) {
+        log("SYS: Features (2A28): ${b.toHex()}")
         if (b.size < 3 || b[0] != 0xAA.toByte()) return
         var rid = b[2].toInt() and 0x0F
         if (b.size >= 17 && (b[16].toInt() and 0x3F) != 0) {
