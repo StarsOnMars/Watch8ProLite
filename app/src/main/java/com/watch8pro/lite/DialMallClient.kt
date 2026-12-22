@@ -4,257 +4,210 @@ import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.TreeMap
-import java.util.UUID
+import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 
 data class DialItem(
     val id: String,
     val title: String,
-    val binUrl: String,
-    val previewUrl: String
-)
-
-data class DialPageResult(
-    val dials: List<DialItem>,
-    val currentPage: Int,
-    val lastPage: Int,
-    val total: Int
+    val thumbUrl: String,
+    val binUrl: String? = null
 )
 
 object DialMallClient {
-    private const val BASE_URL = "https://dial.lhzl666.com/api/"
-    private const val SIGN_KEY = "5317efb0d5949ae2144d3c8040cafdbb"
-    private const val APP_ID   = "hfa6481b99d"
 
-    // TODO: Set to the literal string from PlatformUtils.getFormatId() (e.g., "1" or "2")
+    private const val BASE_URL = "https://dial.768.plus/api/"
+    private const val APP_ID = "20200604100001"
+    private const val APP_SECRET = "20200604100001"
+    private const val BUNDLE_ID = "3"
+    private const val LANG = "en"
     private const val FORMAT_ID = "2"
+    private const val SHAPE = "1"
+    private const val FEATURE = "1F"
+    private const val BIN_SIZE = "274432"
 
     @Volatile
-    var authCode: String = ""
+    private var authCode: String? = null
 
-    /** Matches Constans.getPubQueryMap() + SignUtils.getSign() + StringUtils.md5Encode32() (UPPERCASE). */
-    private fun sign(params: MutableMap<String, String>, includeAuth: Boolean): String {
-        params["appid"] = APP_ID
-        params["bundle_id"] = "3"
-        params["lang"] = "en"
-        params["nonce"] = (100000..999999).random().toString()
-        params["timestamp"] = (System.currentTimeMillis() / 1000L).toString()
-        if (includeAuth && authCode.isNotEmpty()) {
-            params["authcode"] = authCode
-        }
-        val sorted = TreeMap(params)
-        val sb = StringBuilder()
-        for ((k, v) in sorted) {
-            if (v.isNotEmpty() && v != "0") {
-                sb.append(k).append("=").append(v).append("&")
-            }
-        }
-        sb.append("key=").append(SIGN_KEY)
-        val digest = MessageDigest.getInstance("MD5").digest(sb.toString().toByteArray())
-        return digest.joinToString("") { "%02X".format(it) }
+    private val wildcard768Verifier = HostnameVerifier { hostname, session ->
+        hostname.endsWith(".768.plus") || hostname == "768.plus" ||
+            HttpsURLConnection.getDefaultHostnameVerifier().verify(hostname, session)
     }
 
-    /** Logs in with an existing HryFine email/password, or anonymously if email is blank. */
-    suspend fun login(email: String = "", password: String = ""): Result<String> =
+    suspend fun fetchDials(rid: Int, page: Int = 1, limit: Int = 20): List<DialItem> =
         withContext(Dispatchers.IO) {
-            runCatching {
-                val params = mutableMapOf<String, String>()
-                val endpoint = if (email.isNotBlank() && password.isNotBlank()) {
-                    params["email"] = email
-                    params["password"] = password
-                    "login_account/login"
-                } else {
-                    params["uuid"] = UUID.randomUUID().toString().replace("-", "")
-                    params["pid"] = ""
-                    "login_anonymous/login"
-                }
-                params["sign"] = sign(params, includeAuth = false)
+            ensureAuth()
+            val params = mutableMapOf(
+                "rid" to rid.toString(),
+                "format_id" to FORMAT_ID,
+                "shape" to SHAPE,
+                "feature" to FEATURE,
+                "binsize" to BIN_SIZE,
+                "is_payment" to "0",
+                "page" to page.toString(),
+                "limit" to limit.toString()
+            )
+            val json = signedGet("dial/get_list", params)
+            val data = json.optJSONObject("data") ?: return@withContext emptyList()
+            val arr = data.optJSONArray("data") ?: data.optJSONArray("list") ?: return@withContext emptyList()
 
-                val json = postForm(BASE_URL + endpoint, params)
-                val data = json.optJSONObject("data")
-                    ?: error(json.optString("msg", "Login failed"))
-                val code = data.optString("authcode")
-                if (code.isBlank()) error("No authcode returned")
-                authCode = code
-                code
-            }
-        }
-
-    /** Fetches a page of the Dial Mall catalog for your watch's resolution ID (rid). */
-    suspend fun fetchDials(rid: Int, page: Int = 1): Result<DialPageResult> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                if (authCode.isBlank()) login().getOrThrow()
-                val params = mutableMapOf(
-                    "rid" to rid.toString(),
-                    "format_id" to FORMAT_ID,
-                    "shape" to "1",
-                    "feature" to "1F",
-                    "binsize" to "274432",
-                    "is_payment" to "0",
-                    "page" to page.toString(),
-                    "limit" to "20"
-                )
-                params["sign"] = sign(params, includeAuth = true)
-
-                val json = getQuery(BASE_URL + "dial/get_list", params)
-                val data = json.optJSONObject("data")
-                val arr = data?.optJSONArray("data")
-                    ?: error(json.optString("msg", "No dials found for rid=$rid"))
-
-                val items = buildList {
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.getJSONObject(i)
-                        val id = obj.optString("id")
-                        val name = obj.optString("alias_en").ifBlank {
-                            obj.optString("title", "Dial #$id")
-                        }
-                        val rawPreview = obj.optString("preview").ifBlank { obj.optString("thumb") }
-                        val preview = normalizeUrl(rawPreview)
-                        if (id.isNotBlank()) {
-                            add(DialItem(id = id, title = name, binUrl = "", previewUrl = preview))
-                        }
+            val results = mutableListOf<DialItem>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id").ifEmpty { obj.optString("dial_id") }
+                val title = obj.optString("title", "Dial #$id")
+                val thumb = resolveUrl(
+                    obj.optString("thumb").ifEmpty {
+                        obj.optString("img_url").ifEmpty { obj.optString("preview") }
                     }
+                )
+                val bin = obj.optString("bin_file").takeIf { it.isNotEmpty() }?.let { resolveUrl(it) }
+                if (id.isNotEmpty()) {
+                    results.add(DialItem(id = id, title = title, thumbUrl = thumb, binUrl = bin))
                 }
-
-                DialPageResult(
-                    dials = items,
-                    currentPage = data.optInt("current_page", page),
-                    lastPage = data.optInt("last_page", page).coerceAtLeast(1),
-                    total = data.optInt("total", items.size)
-                )
             }
+            results
         }
 
-    /** Claims a free dial with buy_num=1 and fetches its .bin download URL via od_id. */
-    suspend fun resolveBinUrl(dial: DialItem, rid: Int): Result<String> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                if (dial.binUrl.isNotBlank()) return@runCatching normalizeUrl(dial.binUrl)
+    suspend fun downloadDialBin(dial: DialItem): ByteArray = withContext(Dispatchers.IO) {
+        ensureAuth()
+        val binUrl = dial.binUrl ?: claimAndGetBinUrl(dial.id)
+        WatchBleService.log("MALL: Downloading ${dial.title}...")
 
-                // 1. Claim the free dial via order/create_order_by_now (buy_num=1 required)
-                val orderParams = mutableMapOf(
-                    "dial_id" to dial.id,
-                    "rid" to rid.toString(),
-                    "buy_num" to "1"
-                )
-                orderParams["sign"] = sign(orderParams, includeAuth = true)
-                val orderRes = postForm(BASE_URL + "order/create_order_by_now", orderParams)
+        val rawBytes = httpGetBytes(binUrl)
+        val decoded = decodeDialBin(rawBytes)
+        WatchBleService.log("MALL: Decoded ${decoded.size}B (raw ${rawBytes.size}B)")
+        decoded
+    }
 
-                // Check if bin_file is already returned in the order response
-                extractBinUrl(orderRes)?.let { return@runCatching normalizeUrl(it) }
-
-                val orderData = orderRes.optJSONObject("data")
-                val odId = listOf("od_id", "id", "order_id")
-                    .mapNotNull { key ->
-                        orderData?.optString(key)?.takeIf { it.isNotBlank() && it != "null" && it != "0" }
-                    }
-                    .firstOrNull()
-                    ?: orderRes.optString("data").takeIf { it.isNotBlank() && !it.startsWith("{") && it != "null" }
-
-                // 2. Query order/get_owner_detail with od_id (= data.id)
-                val detailRes = fetchOwnerDetail(dial.id, rid, odId = odId)
-                extractBinUrl(detailRes)?.let { return@runCatching normalizeUrl(it) }
-
-                error("No bin_file found. order=$orderRes | detail=$detailRes")
-            }
-        }
-
-    private fun fetchOwnerDetail(dialId: String, rid: Int, odId: String?): JSONObject {
-        val params = mutableMapOf(
-            "dial_id" to dialId,
-            "rid" to rid.toString()
+    private fun claimAndGetBinUrl(dialId: String): String {
+        val orderRes = signedPost(
+            "order/create_order_by_now",
+            mutableMapOf("dial_id" to dialId, "buy_num" to "1")
         )
-        if (!odId.isNullOrBlank()) {
-            params["od_id"] = odId
+        val orderData = orderRes.optJSONObject("data")
+        val odId = orderData?.optString("od_id")
+            ?.ifEmpty { orderData.optString("id") }
+            ?: throw IllegalStateException("Failed to create dial order: $orderRes")
+
+        val detailRes = signedGet(
+            "order/get_owner_detail",
+            mutableMapOf("od_id" to odId)
+        )
+        val binFile = detailRes.optJSONObject("data")?.optString("bin_file")
+            ?: throw IllegalStateException("No bin_file in owner detail: $detailRes")
+
+        return resolveUrl(binFile)
+    }
+
+    private fun ensureAuth() {
+        if (!authCode.isNullOrEmpty()) return
+        val res = signedPost("user/login_anonymous", mutableMapOf())
+        val code = res.optJSONObject("data")?.optString("authcode")
+        if (!code.isNullOrEmpty()) {
+            authCode = code
         }
-        params["sign"] = sign(params, includeAuth = true)
-        return getQuery(BASE_URL + "order/get_owner_detail", params)
     }
 
-    private fun extractBinUrl(json: JSONObject): String? {
-        val data = json.optJSONObject("data") ?: return null
-        return listOf("bin_file", "file_url", "down_url", "bin_url", "url")
-            .map { data.optString(it).trim() }
-            .firstOrNull { it.isNotBlank() && it != "null" }
-    }
-
-    /** Downloads the .bin watch face and Base64-decodes it if the CDN returned Base64 text. */
-    suspend fun downloadBin(url: String): Result<ByteArray> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val safeUrl = normalizeUrl(url)
-                val conn = (URL(safeUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 15000
-                    readTimeout = 30000
-                    instanceFollowRedirects = true
-                    if (this is HttpsURLConnection) {
-                        setHostnameVerifier { hostname, session ->
-                            hostname.endsWith("768.plus", ignoreCase = true) ||
-                                HttpsURLConnection.getDefaultHostnameVerifier().verify(hostname, session)
-                        }
-                    }
-                }
-                val rawBytes = conn.inputStream.use { it.readBytes() }
-                if (isLikelyBase64(rawBytes)) {
-                    Base64.decode(rawBytes, Base64.DEFAULT)
-                } else {
-                    rawBytes
-                }
-            }
-        }
-
-    private fun isLikelyBase64(bytes: ByteArray): Boolean {
-        if (bytes.size < 16) return false
-        val sampleLen = minOf(bytes.size, 64)
-        for (i in 0 until sampleLen) {
-            val c = bytes[i].toInt() and 0xFF
-            val ok = (c in 'A'.code..'Z'.code) ||
-                (c in 'a'.code..'z'.code) ||
-                (c in '0'.code..'9'.code) ||
-                c == '+'.code || c == '/'.code || c == '='.code ||
-                c == '\n'.code || c == '\r'.code
-            if (!ok) return false
-        }
-        return true
-    }
-
-    private fun normalizeUrl(raw: String): String = when {
-        raw.startsWith("http://") || raw.startsWith("https://") -> raw
-        raw.startsWith("/") -> "https://dial.lhzl666.com$raw"
-        raw.isNotBlank() -> "https://dial.lhzl666.com/$raw"
-        else -> ""
-    }
-
-    private fun getQuery(url: String, params: Map<String, String>): JSONObject {
-        val qs = params.entries.joinToString("&") { (k, v) ->
+    private fun signedGet(endpoint: String, extraParams: MutableMap<String, String>): JSONObject {
+        val signed = buildSignedParams(extraParams)
+        val query = signed.entries.joinToString("&") { (k, v) ->
             "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
         }
-        val conn = (URL("$url?$qs").openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 15000
-            readTimeout = 15000
-        }
-        return JSONObject(conn.inputStream.bufferedReader().readText())
+        val text = httpGetText("$BASE_URL$endpoint?$query")
+        return JSONObject(text)
     }
 
-    private fun postForm(url: String, params: Map<String, String>): JSONObject {
-        val body = params.entries.joinToString("&") { (k, v) ->
+    private fun signedPost(endpoint: String, extraParams: MutableMap<String, String>): JSONObject {
+        val signed = buildSignedParams(extraParams)
+        val body = signed.entries.joinToString("&") { (k, v) ->
             "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
         }
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+        val conn = openConnection("$BASE_URL$endpoint").apply {
             requestMethod = "POST"
             doOutput = true
             setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-            connectTimeout = 15000
-            readTimeout = 15000
         }
-        conn.outputStream.use { it.write(body.toByteArray()) }
-        return JSONObject(conn.inputStream.bufferedReader().readText())
+        conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+        val text = readResponseText(conn)
+        return JSONObject(text)
+    }
+
+    private fun buildSignedParams(extraParams: MutableMap<String, String>): Map<String, String> {
+        val sorted = TreeMap<String, String>()
+        sorted["appid"] = APP_ID
+        sorted["bundle_id"] = BUNDLE_ID
+        sorted["lang"] = LANG
+        sorted["nonce"] = (100000..999999).random().toString()
+        sorted["timestamp"] = (System.currentTimeMillis() / 1000L).toString()
+        authCode?.let { sorted["authcode"] = it }
+        sorted.putAll(extraParams)
+
+        val signBase = sorted.entries
+            .filter { it.value.isNotEmpty() }
+            .joinToString("&") { "${it.key}=${it.value}" } + "&key=$APP_SECRET"
+
+        sorted["sign"] = md5(signBase).uppercase()
+        return sorted
+    }
+
+    private fun decodeDialBin(rawBytes: ByteArray): ByteArray {
+        val rawText = String(rawBytes, Charsets.UTF_8)
+        val unscrambled = rawText
+            .replace("\r", "")
+            .replace("\n", "")
+            .replace(md5("ZZ22").lowercase(), "=")
+            .replace(md5("Z22Z").lowercase(), "+")
+            .replace(md5("XGHJ").lowercase(), "/")
+            .trim()
+
+        return runCatching {
+            Base64.decode(unscrambled, Base64.DEFAULT)
+        }.getOrElse {
+            // Fallback in case a CDN file is already raw binary
+            rawBytes
+        }
+    }
+
+    private fun resolveUrl(path: String): String {
+        if (path.startsWith("http://") || path.startsWith("https://")) return path
+        return "https://dial.768.plus/${path.trimStart('/')}"
+    }
+
+    private fun openConnection(urlStr: String): HttpURLConnection {
+        val conn = URL(urlStr).openConnection() as HttpURLConnection
+        conn.connectTimeout = 15_000
+        conn.readTimeout = 20_000
+        if (conn is HttpsURLConnection) {
+            conn.hostnameVerifier = wildcard768Verifier
+        }
+        return conn
+    }
+
+    private fun httpGetText(urlStr: String): String {
+        val conn = openConnection(urlStr).apply { requestMethod = "GET" }
+        return readResponseText(conn)
+    }
+
+    private fun httpGetBytes(urlStr: String): ByteArray {
+        val conn = openConnection(urlStr).apply { requestMethod = "GET" }
+        return conn.inputStream.use { it.readBytes() }
+    }
+
+    private fun readResponseText(conn: HttpURLConnection): String {
+        val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+        return BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
+    }
+
+    private fun md5(input: String): String {
+        val digest = MessageDigest.getInstance("MD5").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
     }
 }
