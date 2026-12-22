@@ -122,47 +122,45 @@ object DialMallClient {
             }
         }
 
-    /** Claims a free dial if needed and fetches its .bin download URL from order/get_owner_detail. */
+    /** Claims a free dial with buy_num=1 and fetches its .bin download URL via od_id. */
     suspend fun resolveBinUrl(dial: DialItem, rid: Int): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
                 if (dial.binUrl.isNotBlank()) return@runCatching normalizeUrl(dial.binUrl)
 
-                // 1. Try order/get_owner_detail directly (works if already owned)
-                val firstTry = fetchOwnerDetail(dial.id, rid, orderId = null)
-                extractBinUrl(firstTry)?.let { return@runCatching normalizeUrl(it) }
-
-                // 2. Claim the free dial via order/create_order_by_now
+                // 1. Claim the free dial via order/create_order_by_now (buy_num=1 required)
                 val orderParams = mutableMapOf(
                     "dial_id" to dial.id,
-                    "rid" to rid.toString()
+                    "rid" to rid.toString(),
+                    "buy_num" to "1"
                 )
                 orderParams["sign"] = sign(orderParams, includeAuth = true)
                 val orderRes = postForm(BASE_URL + "order/create_order_by_now", orderParams)
 
-                // Some responses include bin_file directly on the order object
+                // Check if bin_file is already returned in the order response
                 extractBinUrl(orderRes)?.let { return@runCatching normalizeUrl(it) }
 
                 val orderData = orderRes.optJSONObject("data")
-                val orderId = orderData?.optString("order_id")?.ifBlank {
-                    orderData.optString("id")
-                }?.ifBlank { null }
+                val odId = listOf("od_id", "order_id", "id")
+                    .mapNotNull { key -> orderData?.optString(key)?.takeIf { it.isNotBlank() && it != "null" && it != "0" } }
+                    .firstOrNull()
+                    ?: orderRes.optString("data").takeIf { it.isNotBlank() && !it.startsWith("{") && it != "null" }
 
-                // 3. Re-query order/get_owner_detail (passing order_id if returned)
-                val secondTry = fetchOwnerDetail(dial.id, rid, orderId = orderId)
-                extractBinUrl(secondTry)?.let { return@runCatching normalizeUrl(it) }
+                // 2. Query order/get_owner_detail with od_id
+                val detailRes = fetchOwnerDetail(dial.id, rid, odId = odId)
+                extractBinUrl(detailRes)?.let { return@runCatching normalizeUrl(it) }
 
-                error("No bin_file found. order=$orderRes | detail=$secondTry")
+                error("No bin_file found. order=$orderRes | detail=$detailRes")
             }
         }
 
-    private fun fetchOwnerDetail(dialId: String, rid: Int, orderId: String?): JSONObject {
+    private fun fetchOwnerDetail(dialId: String, rid: Int, odId: String?): JSONObject {
         val params = mutableMapOf(
             "dial_id" to dialId,
             "rid" to rid.toString()
         )
-        if (!orderId.isNullOrBlank()) {
-            params["order_id"] = orderId
+        if (!odId.isNullOrBlank()) {
+            params["od_id"] = odId
         }
         params["sign"] = sign(params, includeAuth = true)
         return getQuery(BASE_URL + "order/get_owner_detail", params)
