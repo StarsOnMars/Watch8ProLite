@@ -141,12 +141,14 @@ object DialMallClient {
                 extractBinUrl(orderRes)?.let { return@runCatching normalizeUrl(it) }
 
                 val orderData = orderRes.optJSONObject("data")
-                val odId = listOf("od_id", "order_id", "id")
-                    .mapNotNull { key -> orderData?.optString(key)?.takeIf { it.isNotBlank() && it != "null" && it != "0" } }
+                val odId = listOf("od_id", "id", "order_id")
+                    .mapNotNull { key ->
+                        orderData?.optString(key)?.takeIf { it.isNotBlank() && it != "null" && it != "0" }
+                    }
                     .firstOrNull()
                     ?: orderRes.optString("data").takeIf { it.isNotBlank() && !it.startsWith("{") && it != "null" }
 
-                // 2. Query order/get_owner_detail with od_id
+                // 2. Query order/get_owner_detail with od_id (= data.id)
                 val detailRes = fetchOwnerDetail(dial.id, rid, odId = odId)
                 extractBinUrl(detailRes)?.let { return@runCatching normalizeUrl(it) }
 
