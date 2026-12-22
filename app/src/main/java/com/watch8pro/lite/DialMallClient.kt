@@ -17,8 +17,15 @@ import javax.net.ssl.HttpsURLConnection
 data class DialItem(
     val id: String,
     val title: String,
-    val thumbUrl: String,
+    val previewUrl: String,
     val binUrl: String? = null
+)
+
+data class DialPage(
+    val currentPage: Int,
+    val lastPage: Int,
+    val total: Int,
+    val dials: List<DialItem>
 )
 
 object DialMallClient {
@@ -41,50 +48,77 @@ object DialMallClient {
             HttpsURLConnection.getDefaultHostnameVerifier().verify(hostname, session)
     }
 
-    suspend fun fetchDials(rid: Int, page: Int = 1, limit: Int = 20): List<DialItem> =
+    suspend fun fetchDials(rid: Int, page: Int = 1, limit: Int = 20): Result<DialPage> =
         withContext(Dispatchers.IO) {
-            ensureAuth()
-            val params = mutableMapOf(
-                "rid" to rid.toString(),
-                "format_id" to FORMAT_ID,
-                "shape" to SHAPE,
-                "feature" to FEATURE,
-                "binsize" to BIN_SIZE,
-                "is_payment" to "0",
-                "page" to page.toString(),
-                "limit" to limit.toString()
-            )
-            val json = signedGet("dial/get_list", params)
-            val data = json.optJSONObject("data") ?: return@withContext emptyList()
-            val arr = data.optJSONArray("data") ?: data.optJSONArray("list") ?: return@withContext emptyList()
-
-            val results = mutableListOf<DialItem>()
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val id = obj.optString("id").ifEmpty { obj.optString("dial_id") }
-                val title = obj.optString("title", "Dial #$id")
-                val thumb = resolveUrl(
-                    obj.optString("thumb").ifEmpty {
-                        obj.optString("img_url").ifEmpty { obj.optString("preview") }
-                    }
+            runCatching {
+                ensureAuth()
+                val params = mutableMapOf(
+                    "rid" to rid.toString(),
+                    "format_id" to FORMAT_ID,
+                    "shape" to SHAPE,
+                    "feature" to FEATURE,
+                    "binsize" to BIN_SIZE,
+                    "is_payment" to "0",
+                    "page" to page.toString(),
+                    "limit" to limit.toString()
                 )
-                val bin = obj.optString("bin_file").takeIf { it.isNotEmpty() }?.let { resolveUrl(it) }
-                if (id.isNotEmpty()) {
-                    results.add(DialItem(id = id, title = title, thumbUrl = thumb, binUrl = bin))
+                val json = signedGet("dial/get_list", params)
+                val data = json.optJSONObject("data")
+                    ?: throw IllegalStateException("Empty dial list response: $json")
+                val arr = data.optJSONArray("data") ?: data.optJSONArray("list")
+
+                val results = mutableListOf<DialItem>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val id = obj.optString("id").ifEmpty { obj.optString("dial_id") }
+                        val title = obj.optString("title", "Dial #$id")
+                        val preview = resolveUrl(
+                            obj.optString("thumb").ifEmpty {
+                                obj.optString("img_url").ifEmpty { obj.optString("preview") }
+                            }
+                        )
+                        val bin = obj.optString("bin_file").takeIf { it.isNotEmpty() }?.let { resolveUrl(it) }
+                        if (id.isNotEmpty()) {
+                            results.add(DialItem(id = id, title = title, previewUrl = preview, binUrl = bin))
+                        }
+                    }
                 }
+
+                val currentPage = data.optInt("current_page", page)
+                val lastPage = data.optInt("last_page", currentPage)
+                val total = data.optInt("total", results.size)
+
+                DialPage(
+                    currentPage = currentPage,
+                    lastPage = lastPage,
+                    total = total,
+                    dials = results
+                )
             }
-            results
         }
 
-    suspend fun downloadDialBin(dial: DialItem): ByteArray = withContext(Dispatchers.IO) {
-        ensureAuth()
-        val binUrl = dial.binUrl ?: claimAndGetBinUrl(dial.id)
-        WatchBleService.log("MALL: Downloading ${dial.title}...")
+    suspend fun resolveBinUrl(dial: DialItem): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            ensureAuth()
+            dial.binUrl ?: claimAndGetBinUrl(dial.id)
+        }
+    }
 
-        val rawBytes = httpGetBytes(binUrl)
-        val decoded = decodeDialBin(rawBytes)
-        WatchBleService.log("MALL: Decoded ${decoded.size}B (raw ${rawBytes.size}B)")
-        decoded
+    suspend fun resolveBinUrl(dialId: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            ensureAuth()
+            claimAndGetBinUrl(dialId)
+        }
+    }
+
+    suspend fun downloadBin(binUrl: String): Result<ByteArray> = withContext(Dispatchers.IO) {
+        runCatching {
+            val rawBytes = httpGetBytes(binUrl)
+            val decoded = decodeDialBin(rawBytes)
+            WatchBleService.log("MALL: Decoded ${decoded.size}B (raw ${rawBytes.size}B)")
+            decoded
+        }
     }
 
     private fun claimAndGetBinUrl(dialId: String): String {
@@ -171,7 +205,6 @@ object DialMallClient {
         return runCatching {
             Base64.decode(unscrambled, Base64.DEFAULT)
         }.getOrElse {
-            // Fallback in case a CDN file is already raw binary
             rawBytes
         }
     }
