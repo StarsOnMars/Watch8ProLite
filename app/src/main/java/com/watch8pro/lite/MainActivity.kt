@@ -52,7 +52,7 @@ class MainActivity : ComponentActivity() {
             setPadding(0, 0, 0, 8)
         }
         val statusText = TextView(this).apply {
-            text = "Status: Ready"
+            text = "Status: Disconnected"
             textSize = 14f
             setTextColor(Color.parseColor("#9AA4B2"))
             setPadding(0, 0, 0, 20)
@@ -61,23 +61,20 @@ class MainActivity : ComponentActivity() {
         root.addView(statusText)
 
         // --- Core Watch Controls ---
-        root.addView(makeButton("Connect / Start Service") {
-            val intent = Intent(this, WatchBleService::class.java)
-            ContextCompat.startForegroundService(this, intent)
-            statusText.text = "Status: Starting BLE service..."
+        root.addView(makeButton("Connect") {
+            sendServiceAction(WatchBleService.ACTION_CONNECT)
         })
 
-        root.addView(makeButton("Disconnect / Stop Service") {
-            stopService(Intent(this, WatchBleService::class.java))
-            statusText.text = "Status: Disconnected"
+        root.addView(makeButton("Disconnect") {
+            sendServiceAction(WatchBleService.ACTION_DISCONNECT)
         })
 
         root.addView(makeButton("Find My Watch") {
-            WatchBleService.findWatch()
+            sendServiceAction(WatchBleService.ACTION_FIND_WATCH)
         })
 
         root.addView(makeButton("Sync Weather Now") {
-            WatchBleService.syncWeather()
+            sendServiceAction(WatchBleService.ACTION_PUSH_WEATHER)
         })
 
         root.addView(makeButton("Notification Access Settings") {
@@ -182,12 +179,26 @@ class MainActivity : ComponentActivity() {
         outerScroll.addView(root)
         setContentView(outerScroll)
 
-        // Observe uploader progress
+        // Observe live BLE connection state
+        lifecycleScope.launch {
+            WatchBleService.connectionState.collect { state ->
+                statusText.text = "Status: $state"
+            }
+        }
+
+        // Observe watch-face uploader progress
         lifecycleScope.launch {
             WatchFaceUploader.statusText.collect { status ->
                 dialStatus.text = "Dial Mall: $status"
             }
         }
+    }
+
+    private fun sendServiceAction(action: String) {
+        val intent = Intent(this, WatchBleService::class.java).apply {
+            this.action = action
+        }
+        ContextCompat.startForegroundService(this, intent)
     }
 
     private fun makeButton(label: String, onClick: () -> Unit): Button {
