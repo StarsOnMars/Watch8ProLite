@@ -98,14 +98,14 @@ object DialMallClient {
             }
         }
 
-    suspend fun resolveBinUrl(dial: DialItem): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun resolveBinUrl(dial: DialItem, rid: Int = 10): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             ensureAuth()
             dial.binUrl ?: claimAndGetBinUrl(dial.id)
         }
     }
 
-    suspend fun resolveBinUrl(dialId: String): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun resolveBinUrl(dialId: String, rid: Int = 10): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             ensureAuth()
             claimAndGetBinUrl(dialId)
