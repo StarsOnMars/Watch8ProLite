@@ -29,6 +29,9 @@ import javax.net.ssl.HttpsURLConnection
 
 class MainActivity : ComponentActivity() {
 
+    private var currentDialPage = 1
+    private var lastDialPage = 1
+
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { /* Permissions handled; user can now tap Connect */ }
@@ -148,17 +151,38 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
         }
 
-        root.addView(dialHeader)
-        root.addView(dialStatus)
-        root.addView(makeButton("Load Dial Mall") {
+        lateinit var loadDialPage: (Int) -> Unit
+
+        fun makePagerRow(): LinearLayout {
+            return LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, 8, 0, 8) }
+                addView(makeRowButton("← Prev Page") {
+                    if (currentDialPage > 1) loadDialPage(currentDialPage - 1)
+                })
+                addView(makeRowButton("Next Page →") {
+                    if (currentDialPage < lastDialPage) loadDialPage(currentDialPage + 1)
+                })
+            }
+        }
+
+        val topPager = makePagerRow()
+        val bottomPager = makePagerRow()
+
+        loadDialPage = { page ->
             lifecycleScope.launch {
-                dialStatus.text = "Loading Dial Mall..."
+                dialStatus.text = "Loading Dial Mall (page $page)..."
                 val rid = WatchBleService.deviceRid.value
-                DialMallClient.fetchDials(rid).onSuccess { dials ->
-                    dialStatus.text = "Loaded ${dials.size} dials (rid=$rid) — scroll down"
+                DialMallClient.fetchDials(rid, page).onSuccess { result ->
+                    currentDialPage = result.currentPage
+                    lastDialPage = result.lastPage
+                    dialStatus.text = "Page $currentDialPage / $lastDialPage (${result.total} dials, rid=$rid)"
                     dialContainer.removeAllViews()
 
-                    dials.forEachIndexed { index, dial ->
+                    result.dials.forEachIndexed { index, dial ->
                         val row = LinearLayout(this@MainActivity).apply {
                             orientation = LinearLayout.HORIZONTAL
                             gravity = Gravity.CENTER_VERTICAL
@@ -224,8 +248,16 @@ class MainActivity : ComponentActivity() {
                     dialStatus.text = "Dial Mall error: ${e.message}"
                 }
             }
+        }
+
+        root.addView(dialHeader)
+        root.addView(dialStatus)
+        root.addView(makeButton("Load Dial Mall (Page 1)") {
+            loadDialPage(1)
         })
+        root.addView(topPager)
         root.addView(dialContainer)
+        root.addView(bottomPager)
 
         // --- BLE Packet Log (TX/RX Bytes) ---
         val logHeader = TextView(this).apply {
