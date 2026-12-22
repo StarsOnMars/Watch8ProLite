@@ -31,6 +31,9 @@ object DialMallClient {
     private const val SIGN_KEY = "5317efb0d5949ae2144d3c8040cafdbb"
     private const val APP_ID   = "hfa6481b99d"
 
+    // TODO: Set to the literal string from PlatformUtils.getFormatId() (e.g., "1" or "2")
+    private const val FORMAT_ID = "2"
+
     @Volatile
     var authCode: String = ""
 
@@ -89,6 +92,10 @@ object DialMallClient {
                 if (authCode.isBlank()) login().getOrThrow()
                 val params = mutableMapOf(
                     "rid" to rid.toString(),
+                    "format_id" to FORMAT_ID,
+                    "shape" to "0",
+                    "feature" to "1F",
+                    "is_payment" to "0",
                     "page" to page.toString(),
                     "limit" to "20"
                 )
