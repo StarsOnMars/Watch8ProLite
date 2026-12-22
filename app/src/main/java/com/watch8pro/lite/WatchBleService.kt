@@ -147,6 +147,10 @@ class WatchBleService : Service() {
     }
 
     private fun syncAllSettings() {
+        // Request full 18+ byte device features over UART (cmd 0x19)
+        enqueueUartWrite(
+            byteArrayOf(0xDF.toByte(), 0x00, 0x05, 0xFE.toByte(), 0x19, 0x01, 0x00, 0x00, 0x00)
+        )
         enqueueUartWrite(HryFineProtocol.buildTimeSync())
         enqueueUartWrite(HryFineProtocol.buildTimeFormat(use12Hour = true))
         enqueueUartWrite(HryFineProtocol.buildDistanceUnit(useImperial = true))
@@ -298,18 +302,23 @@ class WatchBleService : Service() {
         if (fullFrame.size >= 9 && fullFrame[4] == 0x05.toByte()) {
             HealthParser.parse(fullFrame)
         }
+        if (fullFrame.size > 9 && fullFrame[4] == 0x19.toByte()) {
+            parseFeatureBytes(fullFrame.copyOfRange(9, fullFrame.size))
+        }
         enqueueUartWrite(HryFineProtocol.buildAck())
     }
 
     private fun parseFeatureBytes(b: ByteArray) {
-        log("SYS: Features (2A28): ${b.toHex()}")
+        log("SYS: Features (${b.size}B): ${b.toHex()}")
         if (b.size < 3 || b[0] != 0xAA.toByte()) return
         var rid = b[2].toInt() and 0x0F
+        val shape = if (b.size >= 4) b[3].toInt() and 0x0F else 0
         if (b.size >= 17 && (b[16].toInt() and 0x3F) != 0) {
             rid = (b[16].toInt() and 0x3F) + 15
         }
+        val codeFormat = if (b.size >= 18) b[17].toInt() and 0xFF else 0
         deviceRid.value = rid
-        log("SYS: Watch resolution ID (rid) = $rid")
+        log("SYS: rid=$rid | shape=$shape | codeFormat=$codeFormat")
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
