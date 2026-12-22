@@ -87,4 +87,101 @@ object DialMallClient {
 
                 val json = getQuery(BASE_URL + "dial/get_list", params)
                 val data = json.optJSONObject("data")
-                val arr = data?.optJSONArray
+                val arr = data?.optJSONArray("data")
+                    ?: error(json.optString("msg", "No dials found for rid=$rid"))
+
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.getJSONObject(i)
+                        val id = obj.optString("id")
+                        val name = obj.optString("alias_en").ifBlank {
+                            obj.optString("title", "Dial #$id")
+                        }
+                        val rawPreview = obj.optString("preview").ifBlank { obj.optString("thumb") }
+                        val preview = when {
+                            rawPreview.startsWith("http://") -> rawPreview.replaceFirst("http://", "https://")
+                            rawPreview.startsWith("https://") -> rawPreview
+                            rawPreview.startsWith("/") -> "https://dial.lhzl666.com$rawPreview"
+                            rawPreview.isNotBlank() -> "https://dial.lhzl666.com/$rawPreview"
+                            else -> ""
+                        }
+                        if (id.isNotBlank()) {
+                            add(DialItem(id = id, title = name, binUrl = "", previewUrl = preview))
+                        }
+                    }
+                }
+            }
+        }
+
+    /** Claims a free dial if needed and fetches its .bin download URL from order/get_owner_detail. */
+    suspend fun resolveBinUrl(dial: DialItem, rid: Int): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (dial.binUrl.startsWith("http")) return@runCatching dial.binUrl
+
+                fetchOwnerBinUrl(dial.id, rid)?.let { return@runCatching it }
+
+                val orderParams = mutableMapOf(
+                    "dial_id" to dial.id,
+                    "rid" to rid.toString()
+                )
+                orderParams["sign"] = sign(orderParams, includeAuth = true)
+                postForm(BASE_URL + "order/create_order_by_now", orderParams)
+
+                fetchOwnerBinUrl(dial.id, rid)
+                    ?: error("Could not find .bin URL in owner detail response")
+            }
+        }
+
+    private fun fetchOwnerBinUrl(dialId: String, rid: Int): String? {
+        val params = mutableMapOf(
+            "dial_id" to dialId,
+            "rid" to rid.toString()
+        )
+        params["sign"] = sign(params, includeAuth = true)
+        val json = getQuery(BASE_URL + "order/get_owner_detail", params)
+        val data = json.optJSONObject("data") ?: return null
+        return listOf("bin_file", "file_url", "down_url", "bin_url", "url")
+            .map { data.optString(it) }
+            .firstOrNull { it.startsWith("http") }
+    }
+
+    /** Downloads the raw .bin watch face bytes. */
+    suspend fun downloadBin(url: String): Result<ByteArray> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15000
+                    readTimeout = 30000
+                }
+                conn.inputStream.use { it.readBytes() }
+            }
+        }
+
+    private fun getQuery(url: String, params: Map<String, String>): JSONObject {
+        val qs = params.entries.joinToString("&") { (k, v) ->
+            "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
+        }
+        val conn = (URL("$url?$qs").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15000
+            readTimeout = 15000
+        }
+        return JSONObject(conn.inputStream.bufferedReader().readText())
+    }
+
+    private fun postForm(url: String, params: Map<String, String>): JSONObject {
+        val body = params.entries.joinToString("&") { (k, v) ->
+            "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
+        }
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            connectTimeout = 15000
+            readTimeout = 15000
+        }
+        conn.outputStream.use { it.write(body.toByteArray()) }
+        return JSONObject(conn.inputStream.bufferedReader().readText())
+    }
+}
